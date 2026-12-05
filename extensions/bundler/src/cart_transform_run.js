@@ -10,6 +10,8 @@
  * - `custom.bundle_product_quantities` (list.number_integer, optional) is
  *   index-aligned with `bundle_product_ids` and gives the per-parent-unit
  *   quantity of each gift. Missing / shorter list / invalid entries → 1.
+ * - Expanded item quantities are per ONE unit of the cart line; Shopify scales
+ *   them by the line quantity, so the line quantity is never multiplied in here.
  * - `custom.bundle_choice_ids` (list.variant_reference, optional) is a list
  *   of variants the customer may pick ONE of (e.g. a free syrup flavour). The
  *   storefront records the pick in the hidden line attribute `_bundle_choice`;
@@ -160,19 +162,19 @@ function buildExpandOperation(line, country) {
   const parentPrice = line.cost?.amountPerQuantity?.amount;
   if (parentPrice === undefined || parentPrice === null) return null;
 
+  // Quantities here are PER ONE UNIT of the cart line: Shopify multiplies every
+  // expanded item by the line quantity itself. Multiplying by `line.quantity`
+  // again charged quantity squared (2 machines priced as 4, 3 as 9).
   const expandedCartItems = [
     {
       merchandiseId: merchandise.id,
-      quantity: line.quantity,
+      quantity: 1,
       price: fixedPrice(String(parentPrice)),
     },
   ];
 
   for (let i = 0; i < giftIds.length; i++) {
-    const quantity = Math.min(
-      giftQuantities[i] * line.quantity,
-      MAX_EXPANDED_QUANTITY
-    );
+    const quantity = Math.min(giftQuantities[i], MAX_EXPANDED_QUANTITY);
     expandedCartItems.push({
       merchandiseId: giftIds[i],
       quantity,
@@ -183,7 +185,7 @@ function buildExpandOperation(line, country) {
   if (choiceId) {
     expandedCartItems.push({
       merchandiseId: choiceId,
-      quantity: Math.min(line.quantity, MAX_EXPANDED_QUANTITY),
+      quantity: 1,
       price: fixedPrice("0.00"),
     });
   }

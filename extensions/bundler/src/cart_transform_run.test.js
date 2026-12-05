@@ -136,7 +136,9 @@ describe("bundler cart transform", () => {
     expect(items[2].quantity).toBe(1);
   });
 
-  it("scales gift quantity with the parent line quantity", () => {
+  // Shopify multiplies expanded items by the line quantity itself; multiplying
+  // here too charged quantity squared (2 parents priced as 4, 3 as 9).
+  it("returns per-unit quantities whatever the parent line quantity", () => {
     const result = run({
       cart: {
         lines: [
@@ -149,9 +151,19 @@ describe("bundler cart transform", () => {
       },
     });
     expect(result.operations[0].lineExpand.expandedCartItems).toEqual([
-      { merchandiseId: MACHINE, quantity: 2, price: fixed("1999.00") },
-      { merchandiseId: COFFEE, quantity: 4, price: fixed("0.00") },
+      { merchandiseId: MACHINE, quantity: 1, price: fixed("1999.00") },
+      { merchandiseId: COFFEE, quantity: 2, price: fixed("0.00") },
     ]);
+  });
+
+  it("gives the same expansion at line quantity 1, 2 and 3", () => {
+    const at = (quantity) =>
+      run({
+        cart: { lines: [line({ quantity, ids: JSON.stringify([COFFEE, SCALE]), quantities: "[2]" })] },
+      }).operations[0].lineExpand.expandedCartItems;
+    expect(at(2)).toEqual(at(1));
+    expect(at(3)).toEqual(at(1));
+    expect(at(1).map((i) => i.quantity)).toEqual([1, 2, 1]);
   });
 
   it("uses the line's presentment price (e.g. USD market) for the parent", () => {
@@ -226,7 +238,7 @@ describe("bundler cart transform", () => {
       ]);
     });
 
-    it("scales the choice with the parent quantity", () => {
+    it("adds one choice per parent unit whatever the line quantity", () => {
       const result = run({
         cart: {
           lines: [line({ quantity: 3, choiceIds: SYRUPS, choice: VANILLA })],
@@ -234,7 +246,7 @@ describe("bundler cart transform", () => {
       });
       expect(result.operations[0].lineExpand.expandedCartItems[1]).toEqual({
         merchandiseId: VANILLA,
-        quantity: 3,
+        quantity: 1,
         price: fixed("0.00"),
       });
     });
