@@ -1,0 +1,44 @@
+query CartLinesDiscountsGenerateRun($excludedTags: [String!] = []) {
+  localization {
+    country {
+      isoCode
+    }
+  }
+  cart {
+    preview: attribute(key: "_bonus_preview") {
+      value
+    }
+    lines {
+      id
+      quantity
+      gift: attribute(key: "_bonus_gift") {
+        value
+      }
+      cost {
+        subtotalAmount {
+          amount
+        }
+      }
+      sellingPlanAllocation {
+        __typename
+      }
+      merchandise {
+        __typename
+        ... on ProductVariant {
+          id
+          product {
+            productType
+            isGiftCard
+            hasExcludedTag: hasAnyTag(tags: $excludedTags)
+          }
+        }
+      }
+    }
+  }
+  discount {
+    discountClasses
+    metafield(namespace: "bonus-credits", key: "function-configuration") {
+      value
+    }
+  }
+}

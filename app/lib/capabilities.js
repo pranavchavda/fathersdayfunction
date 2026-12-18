@@ -103,6 +103,30 @@ export const CAPABILITIES = [
     examples: [],
   },
   {
+    key: "bonus-credits",
+    title: "Build your own bonus package",
+    shortTitle: "Bonus credits",
+    route: "/app/bonus-credits",
+    kind: "automatic",
+    // Filled in after the first deploy of the function (Partners > Extensions);
+    // until then the page creates the discount by function handle.
+    functionId: null,
+    functionHandle: "bonus-credits",
+    summary:
+      "Machines and grinders in the cart earn credits; the shopper spends them on free gifts in the storefront cart. This function makes the picked gifts free, up to the credit budget.",
+    howItWorks: [
+      "Credits come from the subtotal of the cart lines whose product type is on the eligible list (gift lines, subscriptions, gift cards and excluded tags do not count). The highest tier reached sets the credits.",
+      "The storefront picker adds each gift as a normal cart line with the hidden attribute _bonus_gift. Lines are walked in cart order and each unit is made free while its credit cost still fits.",
+      "The attribute alone grants nothing: the function recounts the credits itself, and a product outside the gift list is never free.",
+      "countries limits the offer to those markets. previewKey (optional) limits it to carts carrying the _bonus_preview attribute with that value, so it can run in production before launch.",
+      "Saving here also writes the storefront copy of the config (shop metafield idc.bonus_credits, without previewKey) so the cart preview and checkout use the same numbers.",
+      "Other automatic discounts that do not combine with product discounts will not stack with the free gifts.",
+    ],
+    configSource:
+      "Discount metafield bonus-credits.function-configuration (set by this form); storefront copy in shop metafield idc.bonus_credits.",
+    examples: ["Boxing Week Your Way"],
+  },
+  {
     key: "bundles",
     title: "Bundles & free gifts",
     shortTitle: "Bundles",

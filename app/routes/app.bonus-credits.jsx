@@ -1,0 +1,411 @@
+import { useEffect, useState } from "react";
+import { json } from "@remix-run/node";
+import { useFetcher, useLoaderData } from "@remix-run/react";
+import {
+  Badge,
+  Banner,
+  BlockStack,
+  Button,
+  Card,
+  Checkbox,
+  FormLayout,
+  InlineStack,
+  Link,
+  List,
+  Text,
+  TextField,
+} from "@shopify/polaris";
+import { authenticate } from "../shopify.server";
+import { CapabilityPage } from "../components/CapabilityPage";
+import { CAPABILITY_BY_KEY } from "../lib/capabilities";
+import { adminDiscountUrl } from "../lib/admin-urls";
+import {
+  CONFIG_KEY,
+  CONFIG_NAMESPACE,
+  parseConfig,
+} from "../../extensions/bonus-credits/src/bonus-credits-core";
+
+const CAPABILITY = CAPABILITY_BY_KEY["bonus-credits"];
+const STOREFRONT_NAMESPACE = "idc";
+const STOREFRONT_KEY = "bonus_credits";
+
+const DEFAULT_CONFIG = {
+  handle: "boxing-week-your-way",
+  countries: ["CA"],
+  eligibleProductTypes: ["Espresso Machines", "Grinders"],
+  excludedTags: [],
+  tiers: [
+    { min: 500, credits: 1 },
+    { min: 1000, credits: 3 },
+    { min: 1500, credits: 5 },
+    { min: 2000, credits: 8 },
+    { min: 3000, credits: 14 },
+    { min: 4500, credits: 18 },
+  ],
+  gifts: [],
+  previewKey: "",
+};
+
+const DISCOUNTS_QUERY = `#graphql
+  query BonusCreditDiscounts {
+    shop { id }
+    discountNodes(first: 100, query: "type:app", sortKey: CREATED_AT, reverse: true) {
+      nodes {
+        id
+        metafield(namespace: "${CONFIG_NAMESPACE}", key: "${CONFIG_KEY}") { value }
+        discount {
+          __typename
+          ... on DiscountAutomaticApp { title status startsAt endsAt }
+        }
+      }
+    }
+  }
+`;
+
+export const loader = async ({ request }) => {
+  const { admin, session } = await authenticate.admin(request);
+  const body = await (await admin.graphql(DISCOUNTS_QUERY)).json();
+  const discounts = (body?.data?.discountNodes?.nodes || [])
+    .filter((n) => n.metafield?.value && n.discount?.__typename === "DiscountAutomaticApp")
+    .map((n) => ({
+      id: n.id,
+      title: n.discount.title,
+      status: n.discount.status,
+      startsAt: n.discount.startsAt,
+      endsAt: n.discount.endsAt,
+      config: n.metafield.value,
+    }));
+  return json({ shop: session.shop, discounts });
+};
+
+/** The config as stored: validated, and always carrying `excludedTags` (it feeds the function's input variable). */
+function normalise(raw) {
+  const config = parseConfig(raw);
+  if (!config) return null;
+  return config;
+}
+
+async function gql(admin, query, variables) {
+  const body = await (await admin.graphql(query, { variables })).json();
+  return body;
+}
+
+async function writeStorefrontCopy(admin, config) {
+  // previewKey stays server-side: the storefront metafield is public.
+  const { previewKey: _omit, ...publicConfig } = config || {};
+  const shop = await gql(admin, `#graphql
+    query { shop { id } }`);
+  const body = await gql(
+    admin,
+    `#graphql
+      mutation SetStorefrontCopy($metafields: [MetafieldsSetInput!]!) {
+        metafieldsSet(metafields: $metafields) { userErrors { field message } }
+      }`,
+    {
+      metafields: [
+        {
+          ownerId: shop?.data?.shop?.id,
+          namespace: STOREFRONT_NAMESPACE,
+          key: STOREFRONT_KEY,
+          type: "json",
+          // `off` tells the storefront to remove picks that are no longer free.
+          value: JSON.stringify(config ? publicConfig : { off: true }),
+        },
+      ],
+    }
+  );
+  return [
+    ...(body?.errors || []).map((e) => e.message),
+    ...(body?.data?.metafieldsSet?.userErrors || []).map((e) => e.message),
+  ];
+}
+
+export const action = async ({ request }) => {
+  const { admin } = await authenticate.admin(request);
+  const form = await request.formData();
+  const intent = form.get("intent");
+  const errors = [];
+  let discountId = form.get("discountId") || null;
+  let done = "";
+
+  try {
+    if (intent === "storefront-off") {
+      errors.push(...(await writeStorefrontCopy(admin, null)));
+      return json({ done: errors.length ? "" : "Storefront picker turned off.", errors, warnings: [] });
+    }
+
+    const config = normalise(form.get("config"));
+    if (!config) {
+      return json({
+        done: "",
+        errors: ["The config is not valid JSON with at least one tier, one gift and one eligible product type."],
+        warnings: [],
+      });
+    }
+    // Fail closed: without a preview key the offer is live for every cart in
+    // its markets, so that has to be asked for explicitly.
+    if (!config.previewKey && form.get("live") !== "yes") {
+      return json({
+        done: "",
+        errors: [
+          "No previewKey in the config. Add one to keep the offer preview-only, or tick “Open to every customer” to go live.",
+        ],
+        warnings: [],
+      });
+    }
+    if (config.previewKey && (config.previewKey.length < 12 || /replace|changeme|secret/i.test(config.previewKey))) {
+      return json({ done: "", errors: ["previewKey must be a random string of at least 12 characters."], warnings: [] });
+    }
+    const value = JSON.stringify(config);
+
+    if (intent === "create") {
+      const body = await gql(
+        admin,
+        `#graphql
+          mutation CreateBonusCredits($discount: DiscountAutomaticAppInput!) {
+            discountAutomaticAppCreate(automaticAppDiscount: $discount) {
+              automaticAppDiscount { discountId status }
+              userErrors { field message }
+            }
+          }`,
+        {
+          discount: {
+            title: String(form.get("title") || "Bonus package"),
+            ...(CAPABILITY.functionId
+              ? { functionId: CAPABILITY.functionId }
+              : { functionHandle: CAPABILITY.functionHandle }),
+            startsAt: new Date(String(form.get("startsAt"))).toISOString(),
+            endsAt: form.get("endsAt") ? new Date(String(form.get("endsAt"))).toISOString() : null,
+            discountClasses: ["PRODUCT"],
+            // Gifts must stay free next to sale prices, add-on discounts and codes.
+            combinesWith: { productDiscounts: true, orderDiscounts: true, shippingDiscounts: true },
+            metafields: [{ namespace: CONFIG_NAMESPACE, key: CONFIG_KEY, type: "json", value }],
+          },
+        }
+      );
+      const payload = body?.data?.discountAutomaticAppCreate;
+      errors.push(...(body?.errors || []).map((e) => e.message));
+      errors.push(...(payload?.userErrors || []).map((e) => e.message));
+      discountId = payload?.automaticAppDiscount?.discountId || null;
+      if (discountId) done = "Discount created.";
+    } else if (intent === "save" && discountId) {
+      const body = await gql(
+        admin,
+        `#graphql
+          mutation SaveBonusCredits($metafields: [MetafieldsSetInput!]!) {
+            metafieldsSet(metafields: $metafields) { userErrors { field message } }
+          }`,
+        { metafields: [{ ownerId: discountId, namespace: CONFIG_NAMESPACE, key: CONFIG_KEY, type: "json", value }] }
+      );
+      errors.push(...(body?.errors || []).map((e) => e.message));
+      errors.push(...(body?.data?.metafieldsSet?.userErrors || []).map((e) => e.message));
+      if (errors.length === 0) done = "Config saved.";
+    } else {
+      errors.push("Nothing to do.");
+    }
+
+    const warnings = errors.length
+      ? []
+      : (await writeStorefrontCopy(admin, config)).map((m) => `Storefront copy not written: ${m}`);
+    return json({ done, errors, warnings, discountId });
+  } catch (error) {
+    return json({ done: "", errors: [error?.message || "Request failed"], warnings: [] });
+  }
+};
+
+function toDateTimeLocal(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  );
+}
+
+function pretty(raw) {
+  try {
+    return JSON.stringify(typeof raw === "string" ? JSON.parse(raw) : raw, null, 2);
+  } catch {
+    return String(raw || "");
+  }
+}
+
+function ConfigSummary({ text }) {
+  const config = parseConfig(text);
+  if (!config) {
+    return (
+      <Text as="p" tone="critical">
+        Not valid yet: needs JSON with tiers, gifts and eligibleProductTypes.
+      </Text>
+    );
+  }
+  return (
+    <BlockStack gap="200">
+      <Text as="p" variant="bodySm">
+        Earns on: {config.eligibleProductTypes.join(", ")} · Markets:{" "}
+        {config.countries.join(", ") || "all"} · {config.gifts.length} gifts
+      </Text>
+      <InlineStack gap="200">
+        {config.tiers.map((t) => (
+          <Badge key={t.min}>{`$${t.min.toLocaleString("en-CA")}+ → ${t.credits}`}</Badge>
+        ))}
+      </InlineStack>
+      {config.previewKey ? (
+        <Badge tone="attention">Preview only: needs the _bonus_preview cart attribute</Badge>
+      ) : (
+        <Badge tone="success">Open to every cart in its markets</Badge>
+      )}
+    </BlockStack>
+  );
+}
+
+export default function BonusCreditsPage() {
+  const { shop, discounts } = useLoaderData();
+  const fetcher = useFetcher();
+  const current = discounts[0] || null;
+
+  const [title, setTitle] = useState("Boxing Week Your Way");
+  const [startsAt, setStartsAt] = useState("");
+  const [endsAt, setEndsAt] = useState("");
+  const [config, setConfig] = useState(pretty(current ? current.config : DEFAULT_CONFIG));
+  const [live, setLive] = useState(false);
+
+  useEffect(() => {
+    setStartsAt(toDateTimeLocal(new Date()));
+  }, []);
+
+  const valid = Boolean(parseConfig(config));
+  const busy = fetcher.state !== "idle";
+  const submit = (intent) => {
+    const data = new FormData();
+    data.set("intent", intent);
+    data.set("config", config);
+    data.set("title", title.trim());
+    data.set("startsAt", startsAt);
+    data.set("endsAt", endsAt);
+    data.set("live", live ? "yes" : "no");
+    if (current) data.set("discountId", current.id);
+    fetcher.submit(data, { method: "POST" });
+  };
+  const result = fetcher.data;
+
+  return (
+    <CapabilityPage
+      capabilityKey="bonus-credits"
+      aside={
+        <Card>
+          <BlockStack gap="300">
+            <Text as="h2" variant="headingMd">
+              What this config does
+            </Text>
+            <ConfigSummary text={config} />
+          </BlockStack>
+        </Card>
+      }
+    >
+      <BlockStack gap="400">
+        {result?.done ? <Banner tone="success" title={result.done} /> : null}
+        {result?.errors?.length ? (
+          <Banner tone="critical" title="Not saved">
+            <List type="bullet">
+              {result.errors.map((m, i) => (
+                <List.Item key={i}>{m}</List.Item>
+              ))}
+            </List>
+          </Banner>
+        ) : null}
+        {result?.warnings?.length ? (
+          <Banner tone="warning" title="Saved, with a problem">
+            <List type="bullet">
+              {result.warnings.map((m, i) => (
+                <List.Item key={i}>{m}</List.Item>
+              ))}
+            </List>
+          </Banner>
+        ) : null}
+
+        {current ? (
+          <Card>
+            <InlineStack align="space-between" blockAlign="center">
+              <BlockStack gap="100">
+                <Text as="h2" variant="headingMd">
+                  {current.title}
+                </Text>
+                <Link url={adminDiscountUrl(shop, current.id)} target="_blank">
+                  Dates, status and deactivation are in Shopify admin
+                </Link>
+              </BlockStack>
+              <Badge tone={current.status === "ACTIVE" ? "success" : "attention"}>
+                {current.status.charAt(0) + current.status.slice(1).toLowerCase()}
+              </Badge>
+            </InlineStack>
+          </Card>
+        ) : null}
+
+        <Card>
+          <BlockStack gap="400">
+            <Text as="h2" variant="headingMd">
+              {current ? "Edit the config" : "New bonus package discount"}
+            </Text>
+            <FormLayout>
+              {current ? null : (
+                <>
+                  <TextField
+                    label="Title"
+                    value={title}
+                    onChange={setTitle}
+                    helpText="Shown to customers next to the free gifts."
+                    autoComplete="off"
+                  />
+                  <FormLayout.Group>
+                    <TextField
+                      label="Starts"
+                      type="datetime-local"
+                      value={startsAt}
+                      onChange={setStartsAt}
+                      autoComplete="off"
+                    />
+                    <TextField
+                      label="Ends (optional)"
+                      type="datetime-local"
+                      value={endsAt}
+                      onChange={setEndsAt}
+                      autoComplete="off"
+                    />
+                  </FormLayout.Group>
+                </>
+              )}
+              <TextField
+                label="Config (JSON)"
+                value={config}
+                onChange={setConfig}
+                multiline={18}
+                monospaced
+                autoComplete="off"
+                error={valid ? undefined : "Needs valid JSON with tiers, gifts and eligibleProductTypes"}
+                helpText="gifts: [{ variantId: gid://shopify/ProductVariant/…, credits: N }]. previewKey keeps the offer to preview carts; remove it and tick the box below to go live."
+              />
+              <Checkbox
+                label="Open to every customer (allow saving without a previewKey)"
+                checked={live}
+                onChange={setLive}
+              />
+            </FormLayout>
+            <InlineStack align="end" gap="200">
+              <Button onClick={() => submit("storefront-off")} disabled={busy} tone="critical">
+                Turn the storefront picker off (removes unpaid picks from carts)
+              </Button>
+              <Button
+                variant="primary"
+                loading={busy}
+                disabled={!valid || (!current && (!title.trim() || !startsAt))}
+                onClick={() => submit(current ? "save" : "create")}
+              >
+                {current ? "Save config" : "Create discount"}
+              </Button>
+            </InlineStack>
+          </BlockStack>
+        </Card>
+      </BlockStack>
+    </CapabilityPage>
+  );
+}
