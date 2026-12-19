@@ -18,7 +18,7 @@ import {
 import { authenticate } from "../shopify.server";
 import { CapabilityPage } from "../components/CapabilityPage";
 import { CAPABILITY_BY_KEY } from "../lib/capabilities";
-import { adminDiscountUrl } from "../lib/admin-urls";
+import { adminDiscountsListUrl } from "../lib/admin-urls";
 import {
   CONFIG_KEY,
   CONFIG_NAMESPACE,
@@ -150,6 +150,51 @@ export const action = async ({ request }) => {
       return json({ done: errors.length ? "" : "Storefront picker turned off.", errors, warnings: [] });
     }
 
+    if (intent === "details" && discountId) {
+      const startsAt = String(form.get("startsAt") || "");
+      const endsAt = String(form.get("endsAt") || "");
+      const title = String(form.get("title") || "").trim();
+      if (!title || !startsAt) {
+        return json({ done: "", errors: ["A title and a start time are required."], warnings: [] });
+      }
+      const body = await gql(
+        admin,
+        `#graphql
+          mutation UpdateBonusCreditsDiscount($id: ID!, $discount: DiscountAutomaticAppInput!) {
+            discountAutomaticAppUpdate(id: $id, automaticAppDiscount: $discount) {
+              automaticAppDiscount { discountId status }
+              userErrors { field message }
+            }
+          }`,
+        { id: discountId, discount: { title, startsAt, endsAt: endsAt || null } }
+      );
+      errors.push(...(body?.errors || []).map((e) => e.message));
+      errors.push(...(body?.data?.discountAutomaticAppUpdate?.userErrors || []).map((e) => e.message));
+      return json({ done: errors.length ? "" : "Discount details saved.", errors, warnings: [] });
+    }
+
+    if ((intent === "activate" || intent === "deactivate") && discountId) {
+      const field = intent === "activate" ? "discountAutomaticActivate" : "discountAutomaticDeactivate";
+      const body = await gql(
+        admin,
+        `#graphql
+          mutation ToggleBonusCreditsDiscount($id: ID!) {
+            ${field}(id: $id) {
+              automaticDiscountNode { id }
+              userErrors { field message }
+            }
+          }`,
+        { id: discountId }
+      );
+      errors.push(...(body?.errors || []).map((e) => e.message));
+      errors.push(...(body?.data?.[field]?.userErrors || []).map((e) => e.message));
+      return json({
+        done: errors.length ? "" : intent === "activate" ? "Discount activated." : "Discount deactivated.",
+        errors,
+        warnings: [],
+      });
+    }
+
     const config = normalise(form.get("config"));
     if (!config) {
       return json({
@@ -237,6 +282,13 @@ function toDateTimeLocal(date) {
   );
 }
 
+/** datetime-local value (browser timezone) -> ISO string; "" when empty or invalid. */
+function localToIso(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
+
 function pretty(raw) {
   try {
     return JSON.stringify(typeof raw === "string" ? JSON.parse(raw) : raw, null, 2);
@@ -284,10 +336,21 @@ export default function BonusCreditsPage() {
   const [endsAt, setEndsAt] = useState("");
   const [config, setConfig] = useState(pretty(current ? current.config : DEFAULT_CONFIG));
   const [live, setLive] = useState(false);
+  const [editTitle, setEditTitle] = useState(current?.title || "");
+  const [editStarts, setEditStarts] = useState("");
+  const [editEnds, setEditEnds] = useState("");
 
   useEffect(() => {
     setStartsAt(toDateTimeLocal(new Date()));
   }, []);
+
+  // Show the discount's own dates in the merchant's timezone (client only,
+  // so server and client markup match).
+  useEffect(() => {
+    setEditTitle(current?.title || "");
+    setEditStarts(current?.startsAt ? toDateTimeLocal(new Date(current.startsAt)) : "");
+    setEditEnds(current?.endsAt ? toDateTimeLocal(new Date(current.endsAt)) : "");
+  }, [current?.title, current?.startsAt, current?.endsAt]);
 
   const valid = Boolean(parseConfig(config));
   const busy = fetcher.state !== "idle";
@@ -295,9 +358,10 @@ export default function BonusCreditsPage() {
     const data = new FormData();
     data.set("intent", intent);
     data.set("config", config);
-    data.set("title", title.trim());
-    data.set("startsAt", startsAt);
-    data.set("endsAt", endsAt);
+    const details = intent === "details";
+    data.set("title", (details ? editTitle : title).trim());
+    data.set("startsAt", localToIso(details ? editStarts : startsAt));
+    data.set("endsAt", localToIso(details ? editEnds : endsAt));
     data.set("live", live ? "yes" : "no");
     if (current) data.set("discountId", current.id);
     fetcher.submit(data, { method: "POST" });
@@ -341,19 +405,71 @@ export default function BonusCreditsPage() {
 
         {current ? (
           <Card>
-            <InlineStack align="space-between" blockAlign="center">
-              <BlockStack gap="100">
+            <BlockStack gap="400">
+              <InlineStack align="space-between" blockAlign="center">
                 <Text as="h2" variant="headingMd">
-                  {current.title}
+                  The discount
                 </Text>
-                <Link url={adminDiscountUrl(shop, current.id)} target="_blank">
-                  Dates, status and deactivation are in Shopify admin
+                <Badge tone={current.status === "ACTIVE" ? "success" : "attention"}>
+                  {current.status.charAt(0) + current.status.slice(1).toLowerCase()}
+                </Badge>
+              </InlineStack>
+              <FormLayout>
+                <TextField
+                  label="Title"
+                  value={editTitle}
+                  onChange={setEditTitle}
+                  helpText="Shown to customers next to the free gifts."
+                  autoComplete="off"
+                />
+                <FormLayout.Group>
+                  <TextField
+                    label="Starts"
+                    type="datetime-local"
+                    value={editStarts}
+                    onChange={setEditStarts}
+                    autoComplete="off"
+                  />
+                  <TextField
+                    label="Ends (leave empty for no end)"
+                    type="datetime-local"
+                    value={editEnds}
+                    onChange={setEditEnds}
+                    autoComplete="off"
+                    error={
+                      editStarts && editEnds && editEnds <= editStarts
+                        ? "Must be after the start"
+                        : undefined
+                    }
+                  />
+                </FormLayout.Group>
+              </FormLayout>
+              <Text as="p" variant="bodySm" tone="subdued">
+                Times are in your timezone. Deactivating stops the free gifts at checkout; also
+                turn the storefront picker off below so carts are cleaned up.
+              </Text>
+              <InlineStack align="space-between" blockAlign="center">
+                <Link url={adminDiscountsListUrl(shop)} target="_top">
+                  All discounts in Shopify admin
                 </Link>
-              </BlockStack>
-              <Badge tone={current.status === "ACTIVE" ? "success" : "attention"}>
-                {current.status.charAt(0) + current.status.slice(1).toLowerCase()}
-              </Badge>
-            </InlineStack>
+                <InlineStack gap="200">
+                  <Button
+                    onClick={() => submit(current.status === "ACTIVE" || current.status === "SCHEDULED" ? "deactivate" : "activate")}
+                    disabled={busy}
+                    tone={current.status === "ACTIVE" || current.status === "SCHEDULED" ? "critical" : undefined}
+                  >
+                    {current.status === "ACTIVE" || current.status === "SCHEDULED" ? "Deactivate" : "Activate"}
+                  </Button>
+                  <Button
+                    onClick={() => submit("details")}
+                    loading={busy}
+                    disabled={!editTitle.trim() || !editStarts || (editEnds && editEnds <= editStarts)}
+                  >
+                    Save title and dates
+                  </Button>
+                </InlineStack>
+              </InlineStack>
+            </BlockStack>
           </Card>
         ) : null}
 

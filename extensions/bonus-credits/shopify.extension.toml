@@ -17,6 +17,10 @@ description = "t:description"
   command = ""
   path = "dist/function.wasm"
 
+  [extensions.ui.paths]
+  create = "/app/bonus-credits"
+  details = "/app/bonus-credits"
+
   [extensions.input.variables]
   namespace = "bonus-credits"
   key = "function-configuration"
