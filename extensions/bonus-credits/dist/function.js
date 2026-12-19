@@ -1,4 +1,4 @@
-// ../../node_modules/.pnpm/@shopify+shopify_function@2.0.0_@parcel+watcher@2.4.1_@types+node@20.16.4_graphql-sock@_33defbd1c2901821a69fc5963347b9b7/node_modules/@shopify/shopify_function/run.ts
+// node_modules/.pnpm/@shopify+shopify_function@2.0.0_@parcel+watcher@2.4.1_@types+node@20.16.4_graphql-sock@_33defbd1c2901821a69fc5963347b9b7/node_modules/@shopify/shopify_function/run.ts
 function run_default(userfunction) {
   try {
     ShopifyFunction;
@@ -12,7 +12,7 @@ function run_default(userfunction) {
   ShopifyFunction.writeOutput(output_obj);
 }
 
-// src/bonus-credits-core.js
+// extensions/bonus-credits/src/bonus-credits-core.js
 function parseConfig(raw) {
   if (!raw) return null;
   let c = raw;
@@ -118,7 +118,7 @@ function evaluateCredits(lines, config) {
   };
 }
 
-// src/cart_lines_discounts_generate_run.js
+// extensions/bonus-credits/src/cart_lines_discounts_generate_run.js
 var NO_DISCOUNT = { operations: [] };
 var MESSAGE = "Bonus package";
 function cartLinesDiscountsGenerateRun(input) {

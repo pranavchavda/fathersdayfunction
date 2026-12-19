@@ -3,6 +3,7 @@ api_version = "2026-01"
 [[extensions]]
 name = "t:name"
 handle = "bonus-credits"
+uid = "c5e48a59-a295-ab68-3556-de029c7dd049bd6369f7"
 type = "function"
 
 description = "t:description"
