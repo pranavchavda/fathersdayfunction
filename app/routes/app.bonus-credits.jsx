@@ -82,7 +82,17 @@ export const loader = async ({ request }) => {
 function normalise(raw) {
   const config = parseConfig(raw);
   if (!config) return null;
-  return config;
+  // The EspressoBot CMS parks the preview key here when the offer goes live,
+  // so "back to preview" can restore it. Keep it across saves from this page.
+  let parked = null;
+  try {
+    parked = (typeof raw === "string" ? JSON.parse(raw) : raw)?.parkedPreviewKey;
+  } catch {
+    parked = null;
+  }
+  return typeof parked === "string" && parked
+    ? { ...config, parkedPreviewKey: parked }
+    : config;
 }
 
 async function gql(admin, query, variables) {
@@ -92,7 +102,7 @@ async function gql(admin, query, variables) {
 
 async function writeStorefrontCopy(admin, config) {
   // previewKey stays server-side: the storefront metafield is public.
-  const { previewKey: _omit, ...publicConfig } = config || {};
+  const { previewKey: _omit, parkedPreviewKey: _parked, ...publicConfig } = config || {};
   const shop = await gql(admin, `#graphql
     query { shop { id } }`);
   const body = await gql(
