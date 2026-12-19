@@ -109,7 +109,13 @@ async function writeStorefrontCopy(admin, config) {
           key: STOREFRONT_KEY,
           type: "json",
           // `off` tells the storefront to remove picks that are no longer free.
-          value: JSON.stringify(config ? publicConfig : { off: true }),
+          // previewOnly (a boolean, never the key) keeps storefronts without
+          // the preview key from showing the offer before launch.
+          value: JSON.stringify(
+            config
+              ? { ...publicConfig, previewOnly: Boolean(config.previewKey) }
+              : { off: true }
+          ),
         },
       ],
     }
