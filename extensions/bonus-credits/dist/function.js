@@ -27,7 +27,13 @@ function parseConfig(raw) {
   const strings = (v) => Array.isArray(v) ? v.filter((s) => typeof s === "string" && s.length > 0) : [];
   const tiers = (Array.isArray(c.tiers) ? c.tiers : []).map((t) => ({ min: Number(t?.min), credits: Math.floor(Number(t?.credits)) })).filter((t) => Number.isFinite(t.min) && t.min > 0 && Number.isFinite(t.credits) && t.credits > 0).sort((a, b) => a.min - b.min);
   const seen = /* @__PURE__ */ new Set();
-  const gifts = (Array.isArray(c.gifts) ? c.gifts : []).map((g) => ({ variantId: String(g?.variantId || ""), credits: Math.floor(Number(g?.credits)) })).filter((g) => {
+  const gifts = (Array.isArray(c.gifts) ? c.gifts : []).map((g) => ({
+    variantId: String(g?.variantId || ""),
+    credits: Math.floor(Number(g?.credits)),
+    // Display only (the storefront picker groups by category); the rules ignore both.
+    category: typeof g?.category === "string" ? g.category : "",
+    label: typeof g?.label === "string" ? g.label : ""
+  })).filter((g) => {
     if (!g.variantId.startsWith("gid://shopify/ProductVariant/")) return false;
     if (!Number.isFinite(g.credits) || g.credits <= 0) return false;
     if (seen.has(g.variantId)) return false;
@@ -43,6 +49,7 @@ function parseConfig(raw) {
     excludedTags: strings(c.excludedTags),
     tiers,
     gifts,
+    categories: strings(c.categories),
     previewKey: typeof c.previewKey === "string" && c.previewKey ? c.previewKey : null
   };
 }
