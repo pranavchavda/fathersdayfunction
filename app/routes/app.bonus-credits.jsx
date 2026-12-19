@@ -32,7 +32,7 @@ const STOREFRONT_KEY = "bonus_credits";
 const DEFAULT_CONFIG = {
   handle: "boxing-week-your-way",
   countries: ["CA"],
-  eligibleProductTypes: ["Espresso Machines", "Grinders"],
+  eligibleProductTypes: ["Espresso Machines", "Grinders", "Combos"],
   excludedTags: [],
   tiers: [
     { min: 500, credits: 1 },

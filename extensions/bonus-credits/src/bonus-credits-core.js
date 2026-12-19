@@ -30,16 +30,18 @@
  *     "eligibleProductTypes": ["Espresso Machines", "Grinders"],
  *     "excludedTags": [],
  *     "tiers": [{ "min": 500, "credits": 1 }, ...],
- *     "gifts": [{ "variantId": "gid://shopify/ProductVariant/1", "credits": 2 }, ...],
+ *     "gifts": [{ "variantId": "gid://shopify/ProductVariant/1", "credits": 2,
+ *                 "category": "Coffee", "label": "Heritage Blend" }, ...],
+ *     "categories": ["Coffee", ...],   // display order of the picker sections
  *     "previewKey": "secret"   // optional; when set, only carts carrying
  *                              // the `_bonus_preview` attribute with this value
  *   }
  *
  * @typedef {{ min: number, credits: number }} Tier
- * @typedef {{ variantId: string, credits: number }} Gift
+ * @typedef {{ variantId: string, credits: number, category: string, label: string }} Gift
  * @typedef {{
  *   handle: string, countries: string[], eligibleProductTypes: string[],
- *   excludedTags: string[], tiers: Tier[], gifts: Gift[], previewKey: string | null
+ *   excludedTags: string[], tiers: Tier[], gifts: Gift[], categories: string[], previewKey: string | null
  * }} Config
  * @typedef {{
  *   id: string, quantity: number, variantId: string | null,
@@ -80,7 +82,13 @@ export function parseConfig(raw) {
 
   const seen = new Set();
   const gifts = (Array.isArray(c.gifts) ? c.gifts : [])
-    .map((/** @type {any} */ g) => ({ variantId: String(g?.variantId || ""), credits: Math.floor(Number(g?.credits)) }))
+    .map((/** @type {any} */ g) => ({
+      variantId: String(g?.variantId || ""),
+      credits: Math.floor(Number(g?.credits)),
+      // Display only (the storefront picker groups by category); the rules ignore both.
+      category: typeof g?.category === "string" ? g.category : "",
+      label: typeof g?.label === "string" ? g.label : "",
+    }))
     .filter((/** @type {Gift} */ g) => {
       if (!g.variantId.startsWith("gid://shopify/ProductVariant/")) return false;
       if (!Number.isFinite(g.credits) || g.credits <= 0) return false; // never free without a cost
@@ -99,6 +107,7 @@ export function parseConfig(raw) {
     excludedTags: strings(c.excludedTags),
     tiers,
     gifts,
+    categories: strings(c.categories),
     previewKey: typeof c.previewKey === "string" && c.previewKey ? c.previewKey : null,
   };
 }
