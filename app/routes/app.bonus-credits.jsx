@@ -24,6 +24,12 @@ import {
   CONFIG_NAMESPACE,
   parseConfig,
 } from "../../extensions/bonus-credits/src/bonus-credits-core";
+import {
+  DISPLAY_KEY,
+  displayCopy,
+  functionConfigValue,
+  withDisplay,
+} from "../lib/bonus-credits-copies";
 
 const CAPABILITY = CAPABILITY_BY_KEY["bonus-credits"];
 const STOREFRONT_NAMESPACE = "idc";
@@ -48,11 +54,15 @@ const DEFAULT_CONFIG = {
 
 const DISCOUNTS_QUERY = `#graphql
   query BonusCreditDiscounts {
-    shop { id }
+    shop {
+      id
+      metafield(namespace: "${STOREFRONT_NAMESPACE}", key: "${STOREFRONT_KEY}") { value }
+    }
     discountNodes(first: 100, query: "type:app", sortKey: CREATED_AT, reverse: true) {
       nodes {
         id
         metafield(namespace: "${CONFIG_NAMESPACE}", key: "${CONFIG_KEY}") { value }
+        display: metafield(namespace: "${CONFIG_NAMESPACE}", key: "${DISPLAY_KEY}") { value }
         discount {
           __typename
           ... on DiscountAutomaticApp { title status startsAt endsAt }
@@ -65,6 +75,7 @@ const DISCOUNTS_QUERY = `#graphql
 export const loader = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
   const body = await (await admin.graphql(DISCOUNTS_QUERY)).json();
+  const storefrontCopy = parseJson(body?.data?.shop?.metafield?.value);
   const discounts = (body?.data?.discountNodes?.nodes || [])
     .filter((n) => n.metafield?.value && n.discount?.__typename === "DiscountAutomaticApp")
     .map((n) => ({
@@ -73,12 +84,42 @@ export const loader = async ({ request }) => {
       status: n.discount.status,
       startsAt: n.discount.startsAt,
       endsAt: n.discount.endsAt,
-      config: n.metafield.value,
+      // The function's copy holds no gift names (see bonus-credits-copies.js):
+      // put them back so the editor shows, and saves, the whole config. An
+      // offer saved before the display metafield existed takes them from the
+      // storefront copy, when that copy belongs to the same offer.
+      config: editorConfig(n.metafield.value, n.display?.value, storefrontCopy),
     }));
   return json({ shop: session.shop, discounts });
 };
 
-/** The config as stored: validated, and always carrying `excludedTags` (it feeds the function's input variable). */
+function parseJson(value) {
+  if (!value) return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function editorConfig(functionValue, displayValue, storefrontCopy) {
+  const stored = parseJson(functionValue);
+  if (!stored) return functionValue;
+  let display = parseJson(displayValue);
+  if (!display && storefrontCopy && storefrontCopy.handle === stored.handle) display = storefrontCopy;
+  return JSON.stringify(withDisplay(stored, display));
+}
+
+/** The two discount metafields for a config: what the function reads, and the gift names beside it. */
+function discountMetafields(config, value, ownerId) {
+  const owner = ownerId ? { ownerId } : {};
+  return [
+    { ...owner, namespace: CONFIG_NAMESPACE, key: CONFIG_KEY, type: "json", value },
+    { ...owner, namespace: CONFIG_NAMESPACE, key: DISPLAY_KEY, type: "json", value: JSON.stringify(displayCopy(config)) },
+  ];
+}
+
+/** The config as edited: validated, and always carrying `excludedTags` (it feeds the function's input variable). */
 function normalise(raw) {
   const config = parseConfig(raw);
   if (!config) return null;
@@ -217,7 +258,12 @@ export const action = async ({ request }) => {
     if (config.previewKey && (config.previewKey.length < 12 || /replace|changeme|secret/i.test(config.previewKey))) {
       return json({ done: "", errors: ["previewKey must be a random string of at least 12 characters."], warnings: [] });
     }
-    const value = JSON.stringify(config);
+    // The function gets the rules and {variantId, credits} only: Shopify does
+    // not hand it a metafield over 10,000 bytes.
+    const { value, error: sizeError } = functionConfigValue(config);
+    if (sizeError) {
+      return json({ done: "", errors: [sizeError], warnings: [] });
+    }
 
     if (intent === "create") {
       const body = await gql(
@@ -240,7 +286,7 @@ export const action = async ({ request }) => {
             discountClasses: ["PRODUCT"],
             // Gifts must stay free next to sale prices, add-on discounts and codes.
             combinesWith: { productDiscounts: true, orderDiscounts: true, shippingDiscounts: true },
-            metafields: [{ namespace: CONFIG_NAMESPACE, key: CONFIG_KEY, type: "json", value }],
+            metafields: discountMetafields(config, value),
           },
         }
       );
@@ -256,7 +302,7 @@ export const action = async ({ request }) => {
           mutation SaveBonusCredits($metafields: [MetafieldsSetInput!]!) {
             metafieldsSet(metafields: $metafields) { userErrors { field message } }
           }`,
-        { metafields: [{ ownerId: discountId, namespace: CONFIG_NAMESPACE, key: CONFIG_KEY, type: "json", value }] }
+        { metafields: discountMetafields(config, value, discountId) }
       );
       errors.push(...(body?.errors || []).map((e) => e.message));
       errors.push(...(body?.data?.metafieldsSet?.userErrors || []).map((e) => e.message));
